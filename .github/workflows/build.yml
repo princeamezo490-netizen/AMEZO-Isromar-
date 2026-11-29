@@ -1,0 +1,483 @@
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Construire l'APK
+        run: |
+          flutter create --org com.amezo --project-name amezo_isromar app
+          cd app
+          rm -rf test
+          cat > pubspec.yaml <<'EOF_PUB'
+          name: amezo_isromar
+          description: AMEZO Isromar, messagerie sans internet ni forfait.
+          publish_to: 'none'
+          version: 1.0.0+1
+
+          environment:
+            sdk: '>=3.0.0 <4.0.0'
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            nearby_connections: ^4.0.0
+            permission_handler: ^11.3.0
+            shared_preferences: ^2.2.0
+
+          flutter:
+            uses-material-design: true
+          EOF_PUB
+          cat > lib/main.dart <<'EOF_MAIN'
+          import 'package:flutter/material.dart';
+
+          import 'mesh.dart';
+
+          const palette = [
+            Color(0xFFE4572E),
+            Color(0xFF17A398),
+            Color(0xFF8E5EA2),
+            Color(0xFF2F6BFF),
+            Color(0xFFF2A541),
+          ];
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            await Mesh.i.init();
+            runApp(const App());
+          }
+
+          class App extends StatelessWidget {
+            const App({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+                  title: 'AMEZO Isromar',
+                  debugShowCheckedModeBanner: false,
+                  theme: ThemeData(
+                      colorSchemeSeed: const Color(0xFF2F6BFF), useMaterial3: true),
+                  darkTheme: ThemeData(
+                      colorSchemeSeed: const Color(0xFF2F6BFF),
+                      brightness: Brightness.dark,
+                      useMaterial3: true),
+                  home: Mesh.i.myId.isEmpty ? const NameScreen() : const Home(),
+                );
+          }
+
+          class NameScreen extends StatefulWidget {
+            const NameScreen({super.key});
+            @override
+            State<NameScreen> createState() => _NameState();
+          }
+
+          class _NameState extends State<NameScreen> {
+            final c = TextEditingController();
+
+            Future<void> _go() async {
+              final n = c.text.replaceAll('#', '').trim();
+              if (n.isEmpty) return;
+              await Mesh.i.setName(n);
+              if (!mounted) return;
+              Navigator.of(context)
+                  .pushReplacement(MaterialPageRoute(builder: (_) => const Home()));
+            }
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  body: SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text('AMEZO Isromar',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .headlineMedium
+                                  ?.copyWith(fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 8),
+                          const Text(
+                              'Discutez avec les personnes proches de vous, sans internet ni forfait.'),
+                          const SizedBox(height: 24),
+                          TextField(
+                            controller: c,
+                            textCapitalization: TextCapitalization.words,
+                            decoration: const InputDecoration(
+                                labelText: 'Votre prénom', border: OutlineInputBorder()),
+                          ),
+                          const SizedBox(height: 16),
+                          FilledButton(onPressed: _go, child: const Text('Commencer')),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+          }
+
+          Widget bubble(String label, String letter, Color? color, VoidCallback onTap) =>
+              Padding(
+                padding: const EdgeInsets.only(right: 14),
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(40),
+                  child: SizedBox(
+                    width: 68,
+                    child: Column(children: [
+                      Container(
+                        width: 62,
+                        height: 62,
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: color ?? Colors.grey, width: 3)),
+                        child: CircleAvatar(
+                          backgroundColor: color ?? Colors.grey.shade700,
+                          child: Text(letter,
+                              style: const TextStyle(color: Colors.white, fontSize: 20)),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12)),
+                    ]),
+                  ),
+                ),
+              );
+
+          class Home extends StatefulWidget {
+            const Home({super.key});
+            @override
+            State<Home> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<Home> {
+            @override
+            void initState() {
+              super.initState();
+              Mesh.i.start();
+            }
+
+            void _open(String name, Story s) => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => StoryView(name: name, story: s)));
+
+            void _compose() => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => const Composer()));
+
+            Widget _tile(String p) {
+              final m = Mesh.i;
+              final list = m.chats[p] ?? [];
+              final last = list.isEmpty ? null : list.last;
+              final on = m.connected.containsKey(p);
+              return ListTile(
+                leading: CircleAvatar(child: Text(shortName(p)[0].toUpperCase())),
+                title: Text(shortName(p)),
+                subtitle: Text(
+                  last == null ? 'Dites bonjour' : '${last.mine ? 'Vous : ' : ''}${last.text}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: Icon(Icons.circle, size: 12, color: on ? Colors.green : Colors.grey),
+                onTap: () => Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => ChatScreen(peer: p))),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListenableBuilder(
+                listenable: Mesh.i,
+                builder: (context, _) {
+                  final m = Mesh.i;
+                  final mine = m.myStory;
+                  final hasMine = mine != null && mine.alive;
+                  final others = m.stories.entries
+                      .where((e) => e.key != m.myId && e.value.alive)
+                      .toList();
+                  final peers = {...m.chats.keys, ...m.connected.keys}.toList()..sort();
+                  return Scaffold(
+                    appBar: AppBar(
+                      title: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('AMEZO Isromar',
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                          Text(m.status, style: Theme.of(context).textTheme.bodySmall),
+                        ],
+                      ),
+                    ),
+                    floatingActionButton: FloatingActionButton.extended(
+                      onPressed: _compose,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Story'),
+                    ),
+                    body: ListView(children: [
+                      SizedBox(
+                        height: 104,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.all(12),
+                          children: [
+                            bubble(
+                              'Ma story',
+                              hasMine ? '✓' : '+',
+                              hasMine ? palette[mine.color] : null,
+                              () => hasMine ? _open('Moi', mine) : _compose(),
+                            ),
+                            for (final e in others)
+                              bubble(shortName(e.key), shortName(e.key)[0].toUpperCase(),
+                                  palette[e.value.color],
+                                  () => _open(shortName(e.key), e.value)),
+                          ],
+                        ),
+                      ),
+                      if (peers.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(32),
+                          child: Text(
+                              'Aucun appareil trouvé. Demandez à vos proches d’ouvrir AMEZO Isromar avec le Bluetooth activé.',
+                              textAlign: TextAlign.center),
+                        ),
+                      for (final p in peers) _tile(p),
+                    ]),
+                  );
+                },
+              );
+            }
+          }
+
+          class StoryView extends StatelessWidget {
+            const StoryView({super.key, required this.name, required this.story});
+            final String name;
+            final Story story;
+
+            @override
+            Widget build(BuildContext context) {
+              final r = story.remaining;
+              final left = r.inHours >= 24
+                  ? '${r.inDays} j ${r.inHours % 24} h'
+                  : '${r.inHours} h ${r.inMinutes % 60} min';
+              const white = TextStyle(color: Colors.white, fontWeight: FontWeight.w700);
+              return Scaffold(
+                backgroundColor: palette[story.color],
+                body: SafeArea(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => Navigator.pop(context),
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(name, style: white),
+                            Text('Expire dans $left',
+                                style: const TextStyle(color: Colors.white70)),
+                          ],
+                        ),
+                        Expanded(
+                          child: Center(
+                            child: Text(story.text,
+                                textAlign: TextAlign.center,
+                                style: white.copyWith(fontSize: 28)),
+                          ),
+                        ),
+                        const Text('Touchez pour fermer',
+                            style: TextStyle(color: Colors.white70)),
+                      ]),
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class Composer extends StatefulWidget {
+            const Composer({super.key});
+            @override
+            State<Composer> createState() => _ComposerState();
+          }
+
+          class _ComposerState extends State<Composer> {
+            final c = TextEditingController();
+            int color = 3;
+
+            Future<void> _publish() async {
+              final t = c.text.trim();
+              if (t.isEmpty) return;
+              await Mesh.i.postStory(t, color);
+              if (!mounted) return;
+              Navigator.pop(context);
+            }
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  backgroundColor: palette[color],
+                  appBar: AppBar(
+                    backgroundColor: Colors.transparent,
+                    foregroundColor: Colors.white,
+                    title: const Text('Nouvelle story'),
+                  ),
+                  body: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(children: [
+                      Expanded(
+                        child: Center(
+                          child: TextField(
+                            controller: c,
+                            maxLength: 140,
+                            maxLines: null,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 28,
+                                fontWeight: FontWeight.w700),
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              hintText: 'Écrivez votre story',
+                              hintStyle: TextStyle(color: Colors.white70),
+                              counterStyle: TextStyle(color: Colors.white70),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          for (var i = 0; i < palette.length; i++)
+                            GestureDetector(
+                              onTap: () => setState(() => color = i),
+                              child: Container(
+                                margin: const EdgeInsets.all(6),
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: palette[i],
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                      color: Colors.white, width: i == color ? 4 : 1),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: _publish,
+                          style: FilledButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: Colors.black),
+                          child: const Text('Publier pour 3 jours'),
+                        ),
+                      ),
+                    ]),
+                  ),
+                );
+          }
+
+          class ChatScreen extends StatefulWidget {
+            const ChatScreen({super.key, required this.peer});
+            final String peer;
+            @override
+            State<ChatScreen> createState() => _ChatState();
+          }
+
+          class _ChatState extends State<ChatScreen> {
+            final c = TextEditingController();
+
+            Future<void> _send() async {
+              final t = c.text.trim();
+              if (t.isEmpty) return;
+              final ok = await Mesh.i.sendMsg(widget.peer, t);
+              if (!mounted) return;
+              if (ok) {
+                c.clear();
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('Appareil hors de portée. Rapprochez-vous et réessayez.')));
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListenableBuilder(
+                listenable: Mesh.i,
+                builder: (context, _) {
+                  final msgs = Mesh.i.chats[widget.peer] ?? [];
+                  final on = Mesh.i.connected.containsKey(widget.peer);
+                  final cs = Theme.of(context).colorScheme;
+                  return Scaffold(
+                    appBar: AppBar(
+                      title: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(shortName(widget.peer)),
+                          Text(on ? 'À proximité' : 'Hors de portée',
+                              style: Theme.of(context).textTheme.bodySmall),
+                        ],
+                      ),
+                    ),
+                    body: Column(children: [
+                      Expanded(
+                        child: msgs.isEmpty
+                            ? const Center(child: Text('Aucun message. Écrivez le premier.'))
+                            : ListView.builder(
+                                reverse: true,
+                                padding: const EdgeInsets.all(12),
+                                itemCount: msgs.length,
+                                itemBuilder: (_, i) {
+                                  final m = msgs[msgs.length - 1 - i];
+                                  return Align(
+                                    alignment: m.mine
+                                        ? Alignment.centerRight
+                                        : Alignment.centerLeft,
+                                    child: Container(
+                                      margin: const EdgeInsets.symmetric(vertical: 3),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 12, vertical: 9),
+                                      constraints: BoxConstraints(
+                                          maxWidth:
+                                              MediaQuery.of(context).size.width * 0.78),
+                                      decoration: BoxDecoration(
+                                        color: m.mine
+                                            ? cs.primary
+                                            : cs.surfaceContainerHighest,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      child: Text(m.text,
+                                          style: TextStyle(
+                                              color:
+                                                  m.mine ? cs.onPrimary : cs.onSurface)),
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                      SafeArea(
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Row(children: [
+                            Expanded(
+                              child: TextField(
+                                controller: c,
+                                onSubmitted: (_) => _send(),
+                                decoration: const InputDecoration(
+                                  hintText: 'Message',
+            
